@@ -60,7 +60,8 @@ namespace CloudBackup
             JsonUtility::Deserialize(str, root);
             for (int i = 0; i < root.size(); ++i)
             {
-                SingleFileInfo info(root[i]["real_path"].asString());
+                SingleFileInfo info;
+                info.real_path = root[i]["real_path"].asString();
                 info.size = root[i]["size"].asInt();
                 info.a_time = root[i]["a_time"].asInt();
                 info.m_time = root[i]["m_time"].asInt();

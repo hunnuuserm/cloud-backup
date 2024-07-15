@@ -7,6 +7,7 @@
 #include <vector>
 #include <string>
 #include <cassert>
+#include <thread>
 
 void FileUtilityTest1(const std::string &filename)
 {
@@ -140,6 +141,20 @@ void HotTest1()
 
 void ServerTest1()
 {
+    // CloudBackup::Server server;
+    // server.RunModel();
+    CloudBackup::Server server;
+    server.RunModel();
+}
+
+void Hot()
+{
+    CloudBackup::HotManager hotManager;
+    hotManager.RunModel();
+}
+
+void Server()
+{
     CloudBackup::Server server;
     server.RunModel();
 }
@@ -154,7 +169,12 @@ int main(int argc, char *argv[])
     // ConfigTest();
     // DataManagerTest1(argv[1]);
     // HotTest1();
-    ServerTest1();
+    // ServerTest1();
+
+    std::thread t1(Hot);
+    std::thread t2(Server);
+    t1.join();
+    t2.join();
     delete dataManager;
     return 0;
 }
