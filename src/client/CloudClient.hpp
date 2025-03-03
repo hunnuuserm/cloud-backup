@@ -3,11 +3,13 @@
 #include "DataManager.hpp"
 #include "httplib.h"
 
-
 namespace CloudBackup
 {
-#define SERVER_IP "82.156.159.188"
-#define SERVER_PORT 8080
+	const std::string SERVER_IP = "82.156.159.188";
+	const uint16_t SERVER_PORT = 8080;
+	const int CHUNK_SIZE = 1024 * 1024; // æ¯ä¸ªåˆ†ç‰‡1MB
+	const int MAX_RETRIES = 3;			// å¤§æ–‡ä»¶åˆ‡ç‰‡ä¸Šä¼ æ—¶ï¼Œåˆ†ç‰‡ä¸Šä¼ å¤±è´¥åé‡è¯•çš„æ¬¡æ•°
+
 	class Client
 	{
 	public:
@@ -24,36 +26,50 @@ namespace CloudBackup
 		{
 			while (1)
 			{
-				//1.±éÀú±¸·İÎÄ¼ş¼Ğ£¬»ñÈ¡ËùÓĞÎÄ¼ş
+				// 1.éå†å¤‡ä»½æ–‡ä»¶å¤¹ï¼Œè·å–æ‰€æœ‰æ–‡ä»¶
 				FileUtility file(BACK_DIR);
 				std::vector<std::string> items;
 				file.ScanDirectories(items);
-				//2.ÅĞ¶ÏÃ¿¸öÎÄ¼şÊÇ·ñĞèÒª±¸·İ
-				for (auto& e : items)
+				// 2.åˆ¤æ–­æ¯ä¸ªæ–‡ä»¶æ˜¯å¦éœ€è¦å¤‡ä»½
+				for (auto &e : items)
 				{
 					if (IsNeedUpload(e))
 					{
-						//3.ÎÄ¼şĞèÒª±¸·İ£¬Ôò¸üĞÂÊı¾İ¹ÜÀíÄ£¿é£¬ÉÏ´«ÎÄ¼ş
-						if (!Upload(e))//ÕâÀï¿ÉÒÔÀ©Õ¹³É¶àÏß³Ì(Ïß³Ì³Ø)ÉÏ´«ÎÄ¼ş
+						FileUtility file(e);
+						std::string body;
+						file.GetContent(body);
+						if (body.size() > CHUNK_SIZE)
 						{
-							continue;
+							// å¤§æ–‡ä»¶åˆ‡ç‰‡ä¸Šä¼ 
+							UploadBigFile(e);
 						}
-						dataManager->Insert(e, GetFileTag(e));//ÎÄ¼şÉÏ´«³É¹¦²Å¸üĞÂÊı¾İ¹ÜÀíÄ£¿é£¬ÉÏ´«²»³É¹¦²»¸üĞÂ£¬\
-																ÏÂ´ÎÉ¨ÃèÖØĞÂÉÏ´«
+						else
+						{
+							// æ­£å¸¸ä¸Šä¼ 
+
+							// 3.æ–‡ä»¶éœ€è¦å¤‡ä»½ï¼Œåˆ™æ›´æ–°æ•°æ®ç®¡ç†æ¨¡å—ï¼Œä¸Šä¼ æ–‡ä»¶
+							if (!UploadSingle(e)) // è¿™é‡Œå¯ä»¥æ‰©å±•æˆå¤šçº¿ç¨‹(çº¿ç¨‹æ± )ä¸Šä¼ æ–‡ä»¶
+							{
+								continue;
+							}
+							dataManager->Insert(e, GetFileTag(e)); //æ–‡ä»¶ä¸Šä¼ æˆåŠŸæ‰æ›´æ–°æ•°æ®ç®¡ç†æ¨¡å—ï¼Œä¸Šä¼ ä¸æˆåŠŸä¸æ›´æ–°ï¼Œ\
+																ä¸‹æ¬¡æ‰«æé‡æ–°ä¸Šä¼ 
+						}
 					}
 				}
-				Sleep(1);//1Î¢ÃëÉ¨Ãè±¸·İÎÄ¼ş¼ĞÒ»´Î
+				Sleep(1); // 1å¾®ç§’æ‰«æå¤‡ä»½æ–‡ä»¶å¤¹ä¸€æ¬¡
 				std::cout << "scanning once" << std::endl;
 			}
 		}
+
 	private:
-		bool Upload(const std::string& filename)
+		bool UploadSingle(const std::string &filename)
 		{
-			//1.»ñÈ¡ÎÄ¼şÊı¾İ
+			// 1.è·å–æ–‡ä»¶æ•°æ®
 			FileUtility file(filename);
 			std::string body;
 			file.GetContent(body);
-			//2.´î½¨http¿Í»§¶Ë²¢ÉÏ´«ÎÄ¼ş
+			// 2.æ­å»ºhttpå®¢æˆ·ç«¯å¹¶ä¸Šä¼ æ–‡ä»¶
 			httplib::Client client(SERVER_IP, SERVER_PORT);
 			httplib::MultipartFormData item;
 			item.content = body;
@@ -71,32 +87,55 @@ namespace CloudBackup
 			}
 			return true;
 		}
-		bool IsNeedUpload(std::string& file)
+		bool UploadBigFile(const std::string &filename)
 		{
-			//1.DataManagerÖĞÃ»ÓĞ´ËÎÄ¼şµÄĞÅÏ¢£¬Ôò´ËÎÄ¼şÎªĞÂÎÄ¼ş£¬ĞèÒªÉÏ´«
-			//2.DataManagerÖĞ´ËÎÄ¼şµÄĞÅÏ¢Óëµ±Ç°´ËÎÄ¼şµÄ±êÊ¶ĞÅÏ¢²»Í¬£¬ÔòÎÄ¼şÒÑ±»¸ü¸Ä£¬ĞèÒªÉÏ´«
+			int total_chunks;
+			auto chunks = read_file_chunks(filename, total_chunks);
+			std::vector<std::thread> threads;
+
+			for (int i = 0; i < total_chunks; ++i)
+			{
+				//æ¯ä¸ªåˆ†ç‰‡éƒ½ç”¨ä¸€ä¸ªçº¿ç¨‹å»ä¸Šä¼ 
+				threads.emplace_back([=]()
+									 {
+            if (!upload_chunk(filename, i, total_chunks, chunks[i])) {
+                std::cerr << "Chunk " << i << " failed after retries. Aborting upload.\n";
+            } });
+			}
+
+			for (auto &t : threads)
+			{
+				t.join();
+			}
+
+			std::cout << "File upload completed.\n";
+		}
+		bool IsNeedUpload(std::string &file)
+		{
+			// 1.DataManagerä¸­æ²¡æœ‰æ­¤æ–‡ä»¶çš„ä¿¡æ¯ï¼Œåˆ™æ­¤æ–‡ä»¶ä¸ºæ–°æ–‡ä»¶ï¼Œéœ€è¦ä¸Šä¼ 
+			// 2.DataManagerä¸­æ­¤æ–‡ä»¶çš„ä¿¡æ¯ä¸å½“å‰æ­¤æ–‡ä»¶çš„æ ‡è¯†ä¿¡æ¯ä¸åŒï¼Œåˆ™æ–‡ä»¶å·²è¢«æ›´æ”¹ï¼Œéœ€è¦ä¸Šä¼ 
 			std::string old_tag;
 			if (dataManager->GetFileTagByFilename(file, old_tag))
 			{
-				//ÓĞ´ËÎÄ¼şµÄ±¸·İĞÅÏ¢
+				// æœ‰æ­¤æ–‡ä»¶çš„å¤‡ä»½ä¿¡æ¯
 				if (old_tag == GetFileTag(file))
 				{
-					//µ±Ç°ÎÄ¼şĞÅÏ¢ÓëÒÑ¾­±¸·İµÄÎÄ¼şĞÅÏ¢ÏàÍ¬£¬²»ĞèÒªÔÙ´Î±¸·İ´ËÎÄ¼ş
+					// å½“å‰æ–‡ä»¶ä¿¡æ¯ä¸å·²ç»å¤‡ä»½çš„æ–‡ä»¶ä¿¡æ¯ç›¸åŒï¼Œä¸éœ€è¦å†æ¬¡å¤‡ä»½æ­¤æ–‡ä»¶
 					return false;
 				}
 			}
 
-			//×ßµ½ÕâÀï±íÊ¾: µ±Ç°ÎÄ¼şĞÅÏ¢ÓëÒÑ¾­±¸·İµÄÎÄ¼şĞÅÏ¢²»Í¬ »ò Ã»ÓĞ´ËÎÄ¼ş±¸·İĞÅÏ¢
-			//´ËÊ±ĞèÒªÉÏ´«´ËÎÄ¼ş
+			// èµ°åˆ°è¿™é‡Œè¡¨ç¤º: å½“å‰æ–‡ä»¶ä¿¡æ¯ä¸å·²ç»å¤‡ä»½çš„æ–‡ä»¶ä¿¡æ¯ä¸åŒ æˆ– æ²¡æœ‰æ­¤æ–‡ä»¶å¤‡ä»½ä¿¡æ¯
+			// æ­¤æ—¶éœ€è¦ä¸Šä¼ æ­¤æ–‡ä»¶
 
-			//ÎªÁË±ÜÃâÉÏ´«ÕıÔÚ¿½±´½øMANAGE_FILEµÄÎÄ¼ş£¬ÕâÀï¶à×öÒ»²½´¦Àí(Ò»¸öÎÄ¼şÔÚ3ÃëÖ®ÄÚ±»ĞŞ¸Ä¹ı£¬Ôò²»ÉÏ´«£¬·ñÔòÉÏ´«)
+			// ä¸ºäº†é¿å…ä¸Šä¼ æ­£åœ¨æ‹·è´è¿›MANAGE_FILEçš„æ–‡ä»¶ï¼Œè¿™é‡Œå¤šåšä¸€æ­¥å¤„ç†(ä¸€ä¸ªæ–‡ä»¶åœ¨3ç§’ä¹‹å†…è¢«ä¿®æ”¹è¿‡ï¼Œåˆ™ä¸ä¸Šä¼ ï¼Œå¦åˆ™ä¸Šä¼ )
 			FileUtility fu(file);
 			if (time(nullptr) - fu.LastModifyTime() < 3)
 				return false;
 
 			return true;
 		}
-		std::string GetFileTag(const std::string& filename)
+		std::string GetFileTag(const std::string &filename)
 		{
 			std::string tag;
 			FileUtility file(filename);
@@ -105,7 +144,53 @@ namespace CloudBackup
 			tag += (std::to_string(file.LastModifyTime()));
 			return tag;
 		}
+
 	private:
-		DataManager* dataManager;
+		std::vector<std::vector<char>> read_file_chunks(const std::string &filename, int &total_chunks)
+		{
+			std::ifstream file(filename, std::ios::binary);
+			if (!file)
+			{
+				throw std::runtime_error("Failed to open file: " + filename);
+			}
+
+			std::vector<std::vector<char>> chunks;
+			std::vector<char> buffer(CHUNK_SIZE);
+
+			while (file.read(buffer.data(), CHUNK_SIZE) || file.gcount() > 0)
+			{
+				buffer.resize(file.gcount());
+				chunks.push_back(buffer);
+			}
+
+			total_chunks = chunks.size();
+			return chunks;
+		}
+
+		bool upload_chunk(const std::string &filename, int chunk_index, int total_chunks, const std::vector<char> &chunk_data)
+		{
+			httplib::Client cli(SERVER_IP, SERVER_PORT);
+			httplib::MultipartFormDataItems items = {
+				{"filename", filename, "", "text/plain"},
+				{"chunk_index", std::to_string(chunk_index), "", "text/plain"},
+				{"total_chunks", std::to_string(total_chunks), "", "text/plain"},
+				{"file_chunk", std::string(chunk_data.begin(), chunk_data.end()), filename, "application/octet-stream"}};
+
+			for (int attempt = 1; attempt <= MAX_RETRIES; ++attempt)
+			{
+				auto res = cli.Post("/uploadBigFile", items);
+				if (res && res->status == 200)
+				{
+					return true;
+				}
+				std::cerr << "Chunk " << chunk_index << " upload failed (attempt " << attempt << "), retrying...\n";
+				std::this_thread::sleep_for(std::chrono::seconds(2));
+			}
+
+			return false;
+		}
+
+	private:
+		DataManager *dataManager;
 	};
 }

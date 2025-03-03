@@ -58,6 +58,10 @@ namespace CloudBackup
         {
             return _manage_file;
         }
+        std::string GetFragmentDir()
+        {
+            return _fragment_dir;
+        }
 
     private:
         Config()
@@ -84,6 +88,7 @@ namespace CloudBackup
             _packfile_suffix = root["packfile_suffix"].asString();
             _download_prefix = root["download_prefix"].asString();
             _manage_file = root["manage_file"].asString();
+            _fragment_dir = root["fragment_dir"].asString();
         }
         ~Config()
         {
@@ -98,6 +103,7 @@ namespace CloudBackup
         std::string _packfile_suffix;
         std::string _download_prefix;
         std::string _manage_file;
+        std::string _fragment_dir;
 
     private:
         static Config *_instance;

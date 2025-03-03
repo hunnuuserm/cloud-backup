@@ -30,10 +30,11 @@ namespace CloudBackup
             _server.Get("/", ListShow);
             _server.Get("/listshow", ListShow);
             _server.Post("/upload", UpLoad);
+            _server.Post("/uploadBigFile", UpLoad);
             std::string download_url = Config::GetInstance()->GetDownloadPrefix() + "(.*)";
             _server.Get(download_url, DownLoad);
         }
-        static void ListShow(const httplib::Request &req, httplib::Response &res)
+        static void ListShow(const httplib::Request &req, httplib::Response &rsp)
         {
             std::vector<SingleFileInfo> items;
             dataManager->GetAllInfo(items); // 访问数据管理模块，获得所有已备份文件信息
@@ -49,16 +50,16 @@ namespace CloudBackup
                 ret += "</tr>";
             }
             ret += "</table></body></html>";
-            res.body = ret;
-            res.set_header("Content-Type", "text/html");
-            res.status = 200;
+            rsp.body = ret;
+            rsp.set_header("Content-Type", "text/html");
+            rsp.status = 200;
         }
-        static void UpLoad(const httplib::Request &req, httplib::Response &res)
+        static void UpLoad(const httplib::Request &req, httplib::Response &rsp)
         {
             auto ret = req.has_file("file"); // 判断有没有上传的文件区域
             if (ret == false)
             {
-                res.status = 403;
+                rsp.status = 403;
                 return;
             }
             const auto &file = req.get_file_value("file"); // 获取客户端发来的文件
@@ -75,9 +76,64 @@ namespace CloudBackup
             dataManager->Insert(info);
 
             // 构建http响应
-            res.status = 200;
+            rsp.status = 200;
         }
-        static void DownLoad(const httplib::Request &req, httplib::Response &res)
+        static void UploadBigFile(const httplib::Request &req, httplib::Response &rsp)
+        {
+            auto items = req.get_file_value("file_chunk");                     // 获取文件分片
+            std::string filename = req.get_param_value("filename");            // 获取文件名
+            int chunk_index = std::stoi(req.get_param_value("chunk_index"));   // 当前分片索引
+            int total_chunks = std::stoi(req.get_param_value("total_chunks")); // 总分片数
+
+            std::string temp_file = Config::GetInstance()->GetFragmentDir() + filename + ".part" + std::to_string(chunk_index);
+
+            // 线程安全地写入文件
+            {
+                std::lock_guard<std::mutex> lock(file_mutex);
+                std::ofstream ofs(temp_file, std::ios::binary);
+                if (!ofs)
+                {
+                    rsp.status = 500;
+                    rsp.set_content("Failed to open temp file for writing.", "text/plain");
+                    return;
+                }
+                ofs.write(items.content.c_str(), items.content.size());
+            }
+
+            // 记录该分片已上传
+            upload_progrsps[filename][chunk_index] = true;
+
+            // 检查所有分片是否上传完毕
+            if (upload_progrsps[filename].size() == total_chunks)
+            {
+                std::string final_file = Config::GetInstance()->GetBackDir() + filename;
+                std::ofstream ofs(final_file, std::ios::binary);
+                if (!ofs)
+                {
+                    rsp.status = 500;
+                    rsp.set_content("Failed to create final file.", "text/plain");
+                    return;
+                }
+
+                for (int i = 0; i < total_chunks; ++i)
+                {
+                    std::string part_file = Config::GetInstance()->GetFragmentDir() + filename + ".part" + std::to_string(i);
+                    std::ifstream ifs(part_file, std::ios::binary);
+                    if (!ifs)
+                    {
+                        rsp.status = 500;
+                        rsp.set_content("Missing some chunks.", "text/plain");
+                        return;
+                    }
+                    ofs << ifs.rdbuf();             // 逐个拼接分片
+                    std::remove(part_file.c_str()); // 删除分片文件
+                }
+                upload_progrsps.erase(filename); // 清除记录
+            }
+
+            rsp.set_content("Chunk uploaded successfully.", "text/plain");
+        }
+        static void DownLoad(const httplib::Request &req, httplib::Response &rsp)
         {
             // 1.根据url从数据管理模块获取文件资源
             SingleFileInfo info;
@@ -111,18 +167,18 @@ namespace CloudBackup
             }
             if (isContinue)
             {
-                res.body = body;
-                res.status = 206;//区间请求的响应状态码是206，描述为Partial Content
-                res.set_header("Content-Type", "application/octet-stream"); // 强制浏览器下载文件，而不是直接展示文件内容
-                res.set_header("Accept-Ranges", "bytes");
-                res.set_header("ETag", GetETag(info));
+                rsp.body = body;
+                rsp.status = 206;                                           // 区间请求的响应状态码是206，描述为Partial Content
+                rsp.set_header("Content-Type", "application/octet-stream"); // 强制浏览器下载文件，而不是直接展示文件内容
+                rsp.set_header("Accept-Ranges", "bytes");
+                rsp.set_header("ETag", GetETag(info));
                 return;
             }
-            res.body = body;
-            res.status = 200;
-            res.set_header("Content-Type", "application/octet-stream"); // 强制浏览器下载文件，而不是直接展示文件内容
-            res.set_header("Accept-Ranges", "bytes");
-            res.set_header("ETag", GetETag(info));
+            rsp.body = body;
+            rsp.status = 200;
+            rsp.set_header("Content-Type", "application/octet-stream"); // 强制浏览器下载文件，而不是直接展示文件内容
+            rsp.set_header("Accept-Ranges", "bytes");
+            rsp.set_header("ETag", GetETag(info));
         }
         static std::string GetETag(const SingleFileInfo &info)
         {
@@ -137,5 +193,11 @@ namespace CloudBackup
         int _server_port;
         httplib::Server _server;
         std::string _download_prefix;
+
+        // 确保多线程访问文件时的安全
+        static std::mutex file_mutex;
+
+        // 存储每个文件的分片进度
+        static std::unordered_map<std::string, std::unordered_map<int, bool>> upload_progrsps;
     };
 }
